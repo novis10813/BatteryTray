@@ -101,6 +101,8 @@ void BluetoothMonitor::ScanBLE(std::vector<BluetoothDevice>& out)
                 }
             }
 
+            if (!entry.isConnected) continue;
+
             out.push_back(std::move(entry));
         }
         catch (...) {
