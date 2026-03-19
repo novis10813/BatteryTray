@@ -113,6 +113,36 @@ static void OnTimer(HWND hwnd) {
 
 // ── Entry point ─────────────────────────────────────────────────
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
+    // ── --dump-props diagnostic mode ────────────────────────────────
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        bool dumpProps = false;
+        if (argv) {
+            for (int i = 1; i < argc; ++i)
+                if (wcscmp(argv[i], L"--dump-props") == 0) { dumpProps = true; break; }
+            LocalFree(argv);
+        }
+
+        if (dumpProps) {
+            AllocConsole();
+            FILE* fp = nullptr;
+            freopen_s(&fp, "CONOUT$", "w", stdout);
+
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+
+            printf("=== BatteryTray --dump-props ===\n");
+            BatteryTray::BluetoothMonitor monitor;
+            monitor.DumpClassicProps();
+            printf("Press Enter to exit...\n");
+            getchar();
+
+            winrt::uninit_apartment();
+            return 0;
+        }
+    }
+    // ── end --dump-props ─────────────────────────────────────────────
+
     // Prevent multiple instances
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"BatteryTray_SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
