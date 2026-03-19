@@ -9,6 +9,11 @@ DEFINE_DEVPROPKEY(DEVPKEY_Bluetooth_BatteryPercent,
     0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5,
     2);
 
+namespace {
+    // WinRT DeviceInformation property bag key for DEVPKEY_Bluetooth_BatteryPercent
+    const winrt::hstring kBtBatteryPropKey = L"{104ea319-6ee2-4701-bd47-8ddbf425bbe5} 2";
+}
+
 namespace BatteryTray {
 
 // ── Public ──────────────────────────────────────────────────────
@@ -125,12 +130,9 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
         BluetoothConnectionStatus::Connected);
 
     // Request DEVPKEY_Bluetooth_BatteryPercent alongside the query
-    static const winrt::hstring kBatteryKey =
-        L"{104ea319-6ee2-4701-bd47-8ddbf425bbe5} 2";
-
     auto deviceInfos = DeviceInformation::FindAllAsync(
         selector,
-        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBatteryKey })
+        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBtBatteryPropKey })
     ).get();
 
     for (const auto& deviceInfo : deviceInfos)
@@ -154,9 +156,9 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
 
             // Battery level via DEVPKEY_Bluetooth_BatteryPercent
             auto props = deviceInfo.Properties();
-            if (props.HasKey(kBatteryKey))
+            if (props.HasKey(kBtBatteryPropKey))
             {
-                auto val = props.Lookup(kBatteryKey);
+                auto val = props.Lookup(kBtBatteryPropKey);
                 if (val) entry.batteryLevel = winrt::unbox_value<uint8_t>(val);
             }
 
@@ -183,14 +185,12 @@ void BluetoothMonitor::ScanHFPBattery(std::vector<BluetoothDevice>& devices)
 {
     using namespace winrt::Windows::Devices::Enumeration;
 
-    static const winrt::hstring kBatteryKey =
-        L"{104ea319-6ee2-4701-bd47-8ddbf425bbe5} 2";
     static const std::wstring kSuffix = L" Hands-Free AG";
 
-    // AQS: find all device nodes whose display name contains "Hands-Free AG"
+    // AQS: connected device nodes whose display name contains "Hands-Free AG"
     auto hfpInfos = DeviceInformation::FindAllAsync(
-        L"System.ItemNameDisplay:~~\"Hands-Free AG\"",
-        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBatteryKey })
+        L"System.ItemNameDisplay:~~\"Hands-Free AG\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
+        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBtBatteryPropKey })
     ).get();
 
     for (const auto& hfpInfo : hfpInfos)
@@ -212,9 +212,9 @@ void BluetoothMonitor::ScanHFPBattery(std::vector<BluetoothDevice>& devices)
                     dev.batteryLevel == 255)
                 {
                     auto props = hfpInfo.Properties();
-                    if (props.HasKey(kBatteryKey))
+                    if (props.HasKey(kBtBatteryPropKey))
                     {
-                        auto val = props.Lookup(kBatteryKey);
+                        auto val = props.Lookup(kBtBatteryPropKey);
                         if (val) dev.batteryLevel = winrt::unbox_value<uint8_t>(val);
                     }
                     break;
