@@ -34,9 +34,11 @@ void BluetoothMonitor::StartScan(HWND notifyHwnd)
             m_devices = std::move(fresh);
         }
 
-        m_scanning = false;
-        // PostMessageW returns FALSE if hwnd is gone (app shutting down) — safe to ignore.
+        // Post before clearing the flag: main thread sees m_scanning==true while
+        // processing WM_SCAN_COMPLETE, preventing a concurrent timer tick from
+        // spawning a second scan thread before this one's results are consumed.
         PostMessageW(notifyHwnd, WM_SCAN_COMPLETE, 0, 0);
+        m_scanning = false;
         // Do NOT call winrt::uninit_apartment() — COM is uninitialised automatically when the thread exits.
     }).detach();
 }
