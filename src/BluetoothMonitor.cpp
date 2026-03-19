@@ -166,6 +166,66 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
             // Individual device failure — skip and continue
         }
     }
+
+    // Battery levels for most Classic BT devices (e.g. Sony WH-1000XM5) are
+    // NOT on the BluetoothDevice node — they live on the HFP AG child node.
+    // Attempt to fill them in from there.
+    ScanHFPBattery(out);
+}
+
+// ── HFP AG battery fill ──────────────────────────────────────────
+// The Windows HFP driver (BthHFEnum.sys) writes DEVPKEY_Bluetooth_BatteryPercent
+// on the "* Hands-Free AG" PnP child node — NOT on the top-level BluetoothDevice
+// node.  This helper queries those child nodes and fills in the battery level for
+// any matching Classic BT device that currently has batteryLevel == 255 (unknown).
+
+void BluetoothMonitor::ScanHFPBattery(std::vector<BluetoothDevice>& devices)
+{
+    using namespace winrt::Windows::Devices::Enumeration;
+
+    static const winrt::hstring kBatteryKey =
+        L"{104ea319-6ee2-4701-bd47-8ddbf425bbe5} 2";
+    static const std::wstring kSuffix = L" Hands-Free AG";
+
+    // AQS: find all device nodes whose display name contains "Hands-Free AG"
+    auto hfpInfos = DeviceInformation::FindAllAsync(
+        L"System.ItemNameDisplay:~~\"Hands-Free AG\"",
+        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBatteryKey })
+    ).get();
+
+    for (const auto& hfpInfo : hfpInfos)
+    {
+        try
+        {
+            std::wstring fullName(hfpInfo.Name());
+
+            // Strip " Hands-Free AG" suffix → base device name
+            if (fullName.size() <= kSuffix.size()) continue;
+            if (fullName.rfind(kSuffix) != fullName.size() - kSuffix.size()) continue;
+            std::wstring baseName = fullName.substr(0, fullName.size() - kSuffix.size());
+
+            // Find matching Classic BT device with unknown battery and fill it in
+            for (auto& dev : devices)
+            {
+                if (dev.type == DeviceType::Classic &&
+                    dev.name == baseName &&
+                    dev.batteryLevel == 255)
+                {
+                    auto props = hfpInfo.Properties();
+                    if (props.HasKey(kBatteryKey))
+                    {
+                        auto val = props.Lookup(kBatteryKey);
+                        if (val) dev.batteryLevel = winrt::unbox_value<uint8_t>(val);
+                    }
+                    break;
+                }
+            }
+        }
+        catch (...)
+        {
+            // Individual node failure — skip and continue
+        }
+    }
 }
 
 void BluetoothMonitor::DumpClassicProps()

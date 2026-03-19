@@ -33,6 +33,11 @@ private:
     // Both append into the provided `out` vector.
     void ScanBLE(std::vector<BluetoothDevice>& out);
     void ScanClassic(std::vector<BluetoothDevice>& out);
+
+    // Fills battery levels for Classic BT devices by querying their
+    // "* Hands-Free AG" HFP child nodes, where Windows stores
+    // DEVPKEY_Bluetooth_BatteryPercent after an HFP connection.
+    void ScanHFPBattery(std::vector<BluetoothDevice>& devices);
 };
 
 } // namespace BatteryTray
