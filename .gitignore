@@ -1,0 +1,15 @@
+build/
+packages/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+.vs/
+CMakeFiles/
+cmake_install.cmake
+CMakeCache.txt
+*.user
+out/
+.superpowers/
