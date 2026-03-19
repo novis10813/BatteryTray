@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "BluetoothMonitor.h"
+#include "../resources/resource.h"
 
 // DEVPKEY for Bluetooth device battery percentage
 // {104EA319-6EE2-4701-BD47-8DDBF425BBE5} pid 2
@@ -12,30 +13,43 @@ namespace BatteryTray {
 
 // ── Public ──────────────────────────────────────────────────────
 
-void BluetoothMonitor::ScanDevices()
+void BluetoothMonitor::StartScan(HWND notifyHwnd)
 {
-    m_devices.clear();
+    // Skip if already scanning (exchange returns old value)
+    if (m_scanning.exchange(true)) return;
 
-    try { ScanBLE(); }
-    catch (...) { /* BLE scan failed — continue */ }
+    std::thread([this, notifyHwnd]() {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
-    try { ScanClassic(); }
-    catch (...) { /* Classic scan failed — continue */ }
+        std::vector<BluetoothDevice> fresh;
+        try { ScanBLE(fresh); }     catch (...) {}
+        try { ScanClassic(fresh); } catch (...) {}
 
-    // Stamp every device with the current time
-    auto now = std::chrono::system_clock::now();
-    for (auto& dev : m_devices)
-        dev.lastUpdated = now;
+        auto now = std::chrono::system_clock::now();
+        for (auto& dev : fresh)
+            dev.lastUpdated = now;
+
+        {
+            std::lock_guard lock(m_mutex);
+            m_devices = std::move(fresh);
+        }
+
+        m_scanning = false;
+        // PostMessageW returns FALSE if hwnd is gone (app shutting down) — safe to ignore.
+        PostMessageW(notifyHwnd, WM_SCAN_COMPLETE, 0, 0);
+        // Do NOT call winrt::uninit_apartment() — COM is uninitialised automatically when the thread exits.
+    }).detach();
 }
 
-std::vector<BluetoothDevice>& BluetoothMonitor::GetDevices()
+std::vector<BluetoothDevice> BluetoothMonitor::GetDevices() const
 {
+    std::lock_guard lock(m_mutex);
     return m_devices;
 }
 
 // ── BLE scan (C++/WinRT) ────────────────────────────────────────
 
-void BluetoothMonitor::ScanBLE()
+void BluetoothMonitor::ScanBLE(std::vector<BluetoothDevice>& out)
 {
     using namespace winrt::Windows::Devices::Bluetooth;
     using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
@@ -85,7 +99,7 @@ void BluetoothMonitor::ScanBLE()
                 }
             }
 
-            m_devices.push_back(std::move(entry));
+            out.push_back(std::move(entry));
         }
         catch (...) {
             // Individual device failure — skip and continue
@@ -95,7 +109,7 @@ void BluetoothMonitor::ScanBLE()
 
 // ── Classic scan (SetupDi API) ──────────────────────────────────
 
-void BluetoothMonitor::ScanClassic()
+void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
 {
     HDEVINFO hDevInfo = SetupDiGetClassDevsW(
         &GUID_DEVCLASS_BLUETOOTH, nullptr, nullptr, DIGCF_PRESENT);
@@ -134,7 +148,7 @@ void BluetoothMonitor::ScanClassic()
 
             // ── Deduplicate: skip if a BLE device with the same name exists ─
             bool duplicate = false;
-            for (const auto& existing : m_devices) {
+            for (const auto& existing : out) {
                 if (existing.name == deviceName) {
                     duplicate = true;
                     break;
@@ -174,7 +188,7 @@ void BluetoothMonitor::ScanClassic()
                 }
             }
 
-            m_devices.push_back(std::move(entry));
+            out.push_back(std::move(entry));
         }
         catch (...) {
             // Individual device failure — skip and continue

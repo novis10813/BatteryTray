@@ -29,7 +29,7 @@ static ULONG_PTR                             g_gdiplusToken = 0;
 
 // ── Helpers ─────────────────────────────────────────────────────
 static void UpdateAll(HWND hwnd) {
-    auto& devices = g_btMonitor->GetDevices();
+    auto devices = g_btMonitor->GetDevices();
 
     // Find the lowest battery level among connected devices for the tray icon
     uint8_t minLevel = 255;
@@ -86,6 +86,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerId) OnTimer(hwnd);
         return 0;
 
+    case WM_SCAN_COMPLETE:
+        UpdateAll(hwnd);
+        return 0;
+
     case WM_COMMAND:
         g_settingsMenu->HandleCommand(LOWORD(wp));
         // Interval may have changed — reset timer
@@ -104,8 +108,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 // ── Timer callback ──────────────────────────────────────────────
 static void OnTimer(HWND hwnd) {
-    g_btMonitor->ScanDevices();
-    UpdateAll(hwnd);
+    g_btMonitor->StartScan(hwnd);
 }
 
 // ── Entry point ─────────────────────────────────────────────────

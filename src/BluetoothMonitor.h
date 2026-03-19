@@ -1,19 +1,33 @@
 #pragma once
+
+#include "pch.h"
 #include "Models/BluetoothDevice.h"
 #include <vector>
+#include <mutex>
+#include <atomic>
 
 namespace BatteryTray {
 
 class BluetoothMonitor {
 public:
-    void ScanDevices();
-    std::vector<BluetoothDevice>& GetDevices();
+    // Non-blocking: starts scan on a background thread.
+    // Posts WM_SCAN_COMPLETE to notifyHwnd when done.
+    // If a scan is already running, this call is a no-op.
+    void StartScan(HWND notifyHwnd);
+
+    // Returns a snapshot copy of the last completed scan results.
+    // Safe to call from any thread.
+    std::vector<BluetoothDevice> GetDevices() const;
 
 private:
-    void ScanBLE();
-    void ScanClassic();
-
+    mutable std::mutex           m_mutex;
     std::vector<BluetoothDevice> m_devices;
+    std::atomic<bool>            m_scanning{ false };
+
+    // Internal helpers — called from background thread only.
+    // Both append into the provided `out` vector.
+    void ScanBLE(std::vector<BluetoothDevice>& out);
+    void ScanClassic(std::vector<BluetoothDevice>& out);
 };
 
 } // namespace BatteryTray

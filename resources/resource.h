@@ -4,7 +4,8 @@
 #define IDR_MAINFRAME       102
 
 #define WM_TRAYICON         (WM_APP + 1)
-#define WM_UPDATE_DEVICES   (WM_APP + 2)
+#define WM_UPDATE_DEVICES   (WM_APP + 2)  // reserved for future use
+#define WM_SCAN_COMPLETE    (WM_APP + 3)
 
 // Context menu IDs
 #define IDM_EXIT            1001
