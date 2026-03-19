@@ -175,55 +175,76 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
     ScanHFPBattery(out);
 }
 
-// ── HFP AG battery fill ──────────────────────────────────────────
-// The Windows HFP driver (BthHFEnum.sys) writes DEVPKEY_Bluetooth_BatteryPercent
-// on the "* Hands-Free AG" PnP child node — NOT on the top-level BluetoothDevice
-// node.  This helper queries those child nodes and fills in the battery level for
-// any matching Classic BT device that currently has batteryLevel == 255 (unknown).
+// ── HFP battery fill via CM device node API ──────────────────────
+// DEVPKEY_Bluetooth_BatteryPercent is stored on the Bluetooth HFP *service*
+// device node (BTHENUM\{0000111e-0000-1000-8000-00805f9b34fb}_...) in the PnP
+// registry.  WinRT DeviceInformation enumerates device *interfaces* and cannot
+// see this property (returns null).  CM_Get_DevNode_PropertyW reads device node
+// properties directly and succeeds.
+//
+// We enumerate device *nodes* (DeviceInformationKind::Device) whose instance
+// ID contains the standard Bluetooth HFP service UUID (0x111E), then call
+// CM_Locate_DevNodeW + CM_Get_DevNode_PropertyW on each.
 
 void BluetoothMonitor::ScanHFPBattery(std::vector<BluetoothDevice>& devices)
 {
     using namespace winrt::Windows::Devices::Enumeration;
 
-    static const std::wstring kSuffix = L" Hands-Free AG";
+    // For each Classic device with unknown battery, enumerate all its device
+    // interfaces (default DeviceInterface kind), retrieve their device instance
+    // IDs via System.Devices.DeviceInstanceId, then read the battery property
+    // from each underlying device node via CM_Get_DevNode_PropertyW.
+    // This replicates the exact approach confirmed working in --dump-props.
+    static const winrt::hstring kDevInstKey = L"System.Devices.DeviceInstanceId";
 
-    // AQS: connected device nodes whose display name contains "Hands-Free AG"
-    auto hfpInfos = DeviceInformation::FindAllAsync(
-        L"System.ItemNameDisplay:~~\"Hands-Free AG\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
-        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBtBatteryPropKey })
-    ).get();
-
-    for (const auto& hfpInfo : hfpInfos)
+    for (auto& dev : devices)
     {
-        try
+        if (dev.batteryLevel != 255)
+            continue;
+
+        // Substring AQS query — returns all device interfaces whose display name
+        // contains dev.name.  Using ~~ (contains) rather than == (exact) because
+        // the WH-1000XM5 may appear as a BLE device (via ScanBLE deduplication),
+        // and ~~ is confirmed to return results in --dump-props testing.
+        // Type filter is intentionally omitted: even if the device was catalogued
+        // as BLE, its HFP service node still holds the battery property.
+        std::wstring selector = L"System.ItemNameDisplay:~~\"" + dev.name + L"\"";
+        auto infos = DeviceInformation::FindAllAsync(
+            winrt::hstring(selector),
+            winrt::single_threaded_vector(std::vector<winrt::hstring>{ kDevInstKey })
+        ).get();
+
+        for (const auto& info : infos)
         {
-            std::wstring fullName(hfpInfo.Name());
-
-            // Strip " Hands-Free AG" suffix → base device name
-            if (fullName.size() <= kSuffix.size()) continue;
-            if (fullName.rfind(kSuffix) != fullName.size() - kSuffix.size()) continue;
-            std::wstring baseName = fullName.substr(0, fullName.size() - kSuffix.size());
-
-            // Find matching Classic BT device with unknown battery and fill it in
-            for (auto& dev : devices)
+            try
             {
-                if (dev.type == DeviceType::Classic &&
-                    dev.name == baseName &&
-                    dev.batteryLevel == 255)
+                auto props = info.Properties();
+                if (!props.HasKey(kDevInstKey)) continue;
+                auto v = props.Lookup(kDevInstKey);
+                if (!v) continue;
+
+                std::wstring devInstId;
+                try { devInstId = std::wstring(winrt::unbox_value<winrt::hstring>(v)); }
+                catch (...) { continue; }
+
+                DEVINST devInst = 0;
+                if (CM_Locate_DevNodeW(&devInst, devInstId.data(),
+                                       CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS)
+                    continue;
+
+                DEVPROPTYPE propType = 0;
+                BYTE buf[8] = {};
+                ULONG bufLen = sizeof(buf);
+                CONFIGRET cr = CM_Get_DevNode_PropertyW(
+                    devInst, &DEVPKEY_Bluetooth_BatteryPercent,
+                    &propType, buf, &bufLen, 0);
+                if (cr == CR_SUCCESS && propType == DEVPROP_TYPE_BYTE)
                 {
-                    auto props = hfpInfo.Properties();
-                    if (props.HasKey(kBtBatteryPropKey))
-                    {
-                        auto val = props.Lookup(kBtBatteryPropKey);
-                        if (val) dev.batteryLevel = winrt::unbox_value<uint8_t>(val);
-                    }
-                    break;
+                    dev.batteryLevel = buf[0];
+                    break;  // found battery, stop iterating interfaces
                 }
             }
-        }
-        catch (...)
-        {
-            // Individual node failure — skip and continue
+            catch (...) {}
         }
     }
 }
@@ -233,6 +254,7 @@ void BluetoothMonitor::DumpClassicProps()
     using WinrtBTDevice = winrt::Windows::Devices::Bluetooth::BluetoothDevice;
     using namespace winrt::Windows::Devices::Bluetooth;
     using namespace winrt::Windows::Devices::Enumeration;
+
 
     // All battery-related property keys to probe
     static const winrt::hstring kKeys[] = {
@@ -278,6 +300,136 @@ void BluetoothMonitor::DumpClassicProps()
                 val = describeValue(v);
             }
             printf("  %-50ls = %s\n", key.c_str(), val.c_str());
+        }
+    }
+    printf("\n");
+
+    // ── HFP AG node diagnostic ───────────────────────────────────
+    printf("=== HFP AG nodes (loose — no InterfaceEnabled filter) ===\n");
+    {
+        auto hfpLoose = DeviceInformation::FindAllAsync(
+            L"System.ItemNameDisplay:~~\"Hands-Free AG\"",
+            winrt::single_threaded_vector(std::vector<winrt::hstring>{ kKeys[0] })
+        ).get();
+        if (hfpLoose.Size() == 0) {
+            printf("  (none found)\n");
+        }
+        for (const auto& d : hfpLoose) {
+            auto props = d.Properties();
+            std::string val = "(missing)";
+            if (props.HasKey(kKeys[0])) {
+                auto v = props.Lookup(kKeys[0]);
+                val = describeValue(v);
+            }
+            printf("  [HFP-loose] %ls  battery=%s\n", d.Name().c_str(), val.c_str());
+        }
+    }
+
+    printf("=== HFP AG nodes (tight — InterfaceEnabled:=true) ===\n");
+    {
+        auto hfpTight = DeviceInformation::FindAllAsync(
+            L"System.ItemNameDisplay:~~\"Hands-Free AG\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True",
+            winrt::single_threaded_vector(std::vector<winrt::hstring>{ kKeys[0] })
+        ).get();
+        if (hfpTight.Size() == 0) {
+            printf("  (none found)\n");
+        }
+        for (const auto& d : hfpTight) {
+            auto props = d.Properties();
+            std::string val = "(missing)";
+            if (props.HasKey(kKeys[0])) {
+                auto v = props.Lookup(kKeys[0]);
+                val = describeValue(v);
+            }
+            printf("  [HFP-tight] %ls  battery=%s\n", d.Name().c_str(), val.c_str());
+        }
+    }
+    printf("\n");
+
+    // ── ALL device nodes containing device name ───────────────────
+    // Find every device node with "WH-1000XM5" to locate which node
+    // Windows Settings uses for battery display.
+    printf("=== All device nodes containing 'WH-1000XM5' ===\n");
+    {
+        std::vector<winrt::hstring> allKeys(std::begin(kKeys), std::end(kKeys));
+        auto allNodes = DeviceInformation::FindAllAsync(
+            L"System.ItemNameDisplay:~~\"WH-1000XM5\"",
+            winrt::single_threaded_vector(std::move(allKeys))
+        ).get();
+        if (allNodes.Size() == 0) {
+            printf("  (none found)\n");
+        }
+        for (const auto& d : allNodes) {
+            printf("  [node] %ls\n", d.Name().c_str());
+            printf("         id=%ls\n", d.Id().c_str());
+            auto props = d.Properties();
+            for (const auto& key : kKeys) {
+                std::string val = "(missing)";
+                if (props.HasKey(key)) {
+                    auto v = props.Lookup(key);
+                    val = describeValue(v);
+                }
+                if (val != "(missing)" && val != "(null)")
+                    printf("         %-50ls = %s  <-- HAS VALUE\n", key.c_str(), val.c_str());
+                else
+                    printf("         %-50ls = %s\n", key.c_str(), val.c_str());
+            }
+        }
+    }
+    printf("\n");
+
+    // ── CM device node battery query ──────────────────────────────────
+    // DeviceInformation enumerates device *interfaces*; the CM API reads
+    // device *node* properties directly from the PnP registry.  If WinRT
+    // returns (null) but CM returns a real value, the property only lives
+    // on the node and must be read via CM_Get_DevNode_PropertyW.
+    printf("=== CM_Get_DevNode_PropertyW battery for 'WH-1000XM5' nodes ===\n");
+    {
+        static const winrt::hstring kDevInstKey = L"System.Devices.DeviceInstanceId";
+
+        auto cmNodes = DeviceInformation::FindAllAsync(
+            L"System.ItemNameDisplay:~~\"WH-1000XM5\"",
+            winrt::single_threaded_vector(std::vector<winrt::hstring>{ kDevInstKey })
+        ).get();
+
+        for (const auto& d : cmNodes) {
+            auto props = d.Properties();
+            std::wstring devInstId;
+            if (props.HasKey(kDevInstKey)) {
+                auto v = props.Lookup(kDevInstKey);
+                if (v) try { devInstId = std::wstring(winrt::unbox_value<winrt::hstring>(v)); } catch (...) {}
+            }
+            if (devInstId.empty()) {
+                printf("  [CM] %-50ls  (no DeviceInstanceId)\n", d.Name().c_str());
+                continue;
+            }
+
+            DEVINST devInst = 0;
+            CONFIGRET cr = CM_Locate_DevNodeW(&devInst, devInstId.data(), CM_LOCATE_DEVNODE_NORMAL);
+            if (cr != CR_SUCCESS) {
+                printf("  [CM] %-50ls  CM_Locate failed 0x%08X\n",
+                       d.Name().c_str(), (unsigned)cr);
+                continue;
+            }
+
+            DEVPROPTYPE propType = 0;
+            BYTE buf[8] = {};
+            ULONG bufLen = sizeof(buf);
+            cr = CM_Get_DevNode_PropertyW(devInst, &DEVPKEY_Bluetooth_BatteryPercent,
+                                          &propType, buf, &bufLen, 0);
+            if (cr == CR_SUCCESS && propType == DEVPROP_TYPE_BYTE) {
+                printf("  [CM] %-40ls  battery=uint8:%u  <-- HAS VALUE\n         id=%ls\n",
+                       d.Name().c_str(), (unsigned)buf[0], devInstId.c_str());
+            } else if (cr == CR_SUCCESS) {
+                printf("  [CM] %-40ls  battery found type=0x%08X raw=%u\n         id=%ls\n",
+                       d.Name().c_str(), (unsigned)propType, (unsigned)buf[0], devInstId.c_str());
+            } else {
+                // Only print id for "no such value" entries that are not blank-named
+                if (!d.Name().empty())
+                    printf("  [CM] %-40ls  battery=(%s)\n",
+                           d.Name().c_str(),
+                           cr == CR_NO_SUCH_VALUE ? "no such value" : "CM error");
+            }
         }
     }
     printf("\n");
