@@ -128,6 +128,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             AllocConsole();
             FILE* fp = nullptr;
             freopen_s(&fp, "CONOUT$", "w", stdout);
+            FILE* fp_in = nullptr;
+            freopen_s(&fp_in, "CONIN$", "r", stdin);
 
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
