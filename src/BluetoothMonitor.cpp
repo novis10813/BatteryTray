@@ -101,8 +101,6 @@ void BluetoothMonitor::ScanBLE(std::vector<BluetoothDevice>& out)
                 }
             }
 
-            if (!entry.isConnected) continue;
-
             out.push_back(std::move(entry));
         }
         catch (...) {
@@ -191,6 +189,8 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
                     entry.batteryLevel = batteryBuf[0];
                 }
             }
+
+            if (!entry.isConnected) continue;
 
             out.push_back(std::move(entry));
         }
