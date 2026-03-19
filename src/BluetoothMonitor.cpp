@@ -109,88 +109,56 @@ void BluetoothMonitor::ScanBLE(std::vector<BluetoothDevice>& out)
     }
 }
 
-// ── Classic scan (SetupDi API) ──────────────────────────────────
+// ── Classic scan (WinRT) ─────────────────────────────────────────
+// Uses BluetoothDevice::GetDeviceSelectorFromConnectionStatus so that
+// only genuinely-connected devices are enumerated, matching ScanBLE.
+// DN_STARTED (SetupDi) is unreliable: Windows leaves it set after a
+// device powers off until an explicit disconnect event arrives.
 
 void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
 {
-    HDEVINFO hDevInfo = SetupDiGetClassDevsW(
-        &GUID_DEVCLASS_BLUETOOTH, nullptr, nullptr, DIGCF_PRESENT);
+    using WinrtBTDevice = winrt::Windows::Devices::Bluetooth::BluetoothDevice;
+    using namespace winrt::Windows::Devices::Bluetooth;
+    using namespace winrt::Windows::Devices::Enumeration;
 
-    if (hDevInfo == INVALID_HANDLE_VALUE) return;
+    auto selector = WinrtBTDevice::GetDeviceSelectorFromConnectionStatus(
+        BluetoothConnectionStatus::Connected);
 
-    SP_DEVINFO_DATA devInfoData{};
-    devInfoData.cbSize = sizeof(devInfoData);
+    // Request DEVPKEY_Bluetooth_BatteryPercent alongside the query
+    static const winrt::hstring kBatteryKey =
+        L"{104ea319-6ee2-4701-bd47-8ddbf425bbe5} 2";
 
-    for (DWORD idx = 0; SetupDiEnumDeviceInfo(hDevInfo, idx, &devInfoData); ++idx) {
-        try {
-            // ── Friendly name ──────────────────────────────────
-            DEVPROPTYPE propType = 0;
-            DWORD requiredSize   = 0;
-            wchar_t nameBuf[256] = {};
+    auto deviceInfos = DeviceInformation::FindAllAsync(
+        selector,
+        winrt::single_threaded_vector(std::vector<winrt::hstring>{ kBatteryKey })
+    ).get();
 
-            if (!SetupDiGetDevicePropertyW(hDevInfo, &devInfoData,
-                    &DEVPKEY_Device_FriendlyName, &propType,
-                    reinterpret_cast<PBYTE>(nameBuf), sizeof(nameBuf),
-                    &requiredSize, 0))
-            {
-                continue; // No friendly name — skip
-            }
+    for (const auto& deviceInfo : deviceInfos)
+    {
+        try
+        {
+            std::wstring deviceName(deviceInfo.Name());
 
-            std::wstring deviceName(nameBuf);
-
-            // ── Device Instance ID ─────────────────────────────
-            wchar_t instanceId[256] = {};
-            if (!SetupDiGetDeviceInstanceIdW(hDevInfo, &devInfoData,
-                    instanceId, _countof(instanceId), nullptr))
-            {
-                continue;
-            }
-
-            std::wstring deviceId(instanceId);
-
-            // ── Deduplicate: skip if a BLE device with the same name exists ─
+            // Deduplicate: skip if a BLE device with the same name exists
             bool duplicate = false;
             for (const auto& existing : out) {
-                if (existing.name == deviceName) {
-                    duplicate = true;
-                    break;
-                }
+                if (existing.name == deviceName) { duplicate = true; break; }
             }
             if (duplicate) continue;
 
             BluetoothDevice entry{};
             entry.name        = std::move(deviceName);
-            entry.deviceId    = std::move(deviceId);
+            entry.deviceId    = std::wstring(deviceInfo.Id());
             entry.type        = DeviceType::Classic;
-            entry.isConnected = false;
+            entry.isConnected = true;  // Filtered at query time
 
-            // ── Check if device is present/connected ───────────
+            // Battery level via DEVPKEY_Bluetooth_BatteryPercent
+            auto props = deviceInfo.Properties();
+            if (props.HasKey(kBatteryKey))
             {
-                DWORD status = 0, problem = 0;
-                if (CM_Get_DevNode_Status(&status, &problem,
-                        devInfoData.DevInst, 0) == CR_SUCCESS)
-                {
-                    // DN_STARTED means the device is currently active
-                    entry.isConnected = (status & DN_STARTED) != 0;
-                }
+                auto val = props.Lookup(kBatteryKey);
+                if (val) entry.batteryLevel = winrt::unbox_value<uint8_t>(val);
             }
-
-            // ── Battery level via Bluetooth DEVPKEY ────────────
-            {
-                BYTE batteryBuf[4] = {};
-                DEVPROPTYPE battPropType = 0;
-                DWORD battSize = 0;
-
-                if (SetupDiGetDevicePropertyW(hDevInfo, &devInfoData,
-                        &DEVPKEY_Bluetooth_BatteryPercent, &battPropType,
-                        batteryBuf, sizeof(batteryBuf),
-                        &battSize, 0))
-                {
-                    entry.batteryLevel = batteryBuf[0];
-                }
-            }
-
-            if (!entry.isConnected) continue;
 
             out.push_back(std::move(entry));
         }
@@ -198,8 +166,6 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
             // Individual device failure — skip and continue
         }
     }
-
-    SetupDiDestroyDeviceInfoList(hDevInfo);
 }
 
 } // namespace BatteryTray
