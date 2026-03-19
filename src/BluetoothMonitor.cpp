@@ -168,4 +168,59 @@ void BluetoothMonitor::ScanClassic(std::vector<BluetoothDevice>& out)
     }
 }
 
+void BluetoothMonitor::DumpClassicProps()
+{
+    using WinrtBTDevice = winrt::Windows::Devices::Bluetooth::BluetoothDevice;
+    using namespace winrt::Windows::Devices::Bluetooth;
+    using namespace winrt::Windows::Devices::Enumeration;
+
+    // All battery-related property keys to probe
+    static const winrt::hstring kKeys[] = {
+        L"{104ea319-6ee2-4701-bd47-8ddbf425bbe5} 2",   // DEVPKEY_Bluetooth_BatteryPercent
+        L"{49cd1f76-5626-4b17-a4e8-18b4aa1a2213} 2",   // PKEY_Devices_BatteryLife
+        L"{49cd1f76-5626-4b17-a4e8-18b4aa1a2213} 8",   // PKEY_Devices_BatteryPlusCharging
+        L"{49cd1f76-5626-4b17-a4e8-18b4aa1a2213} 9",   // PKEY_Devices_BatteryPlusChargingVar
+    };
+
+    auto selector = WinrtBTDevice::GetDeviceSelectorFromConnectionStatus(
+        BluetoothConnectionStatus::Connected);
+
+    std::vector<winrt::hstring> reqKeys(std::begin(kKeys), std::end(kKeys));
+    auto deviceInfos = DeviceInformation::FindAllAsync(
+        selector,
+        winrt::single_threaded_vector(std::move(reqKeys))
+    ).get();
+
+    if (deviceInfos.Size() == 0) {
+        printf("[DumpProps] No connected Classic BT devices found.\n");
+        return;
+    }
+
+    // Helper: try to extract a printable string from a boxed IInspectable
+    auto describeValue = [](winrt::Windows::Foundation::IInspectable const& val) -> std::string {
+        if (!val) return "(null)";
+        try { return "uint8:  " + std::to_string(winrt::unbox_value<uint8_t>(val)); }  catch (...) {}
+        try { return "uint32: " + std::to_string(winrt::unbox_value<uint32_t>(val)); } catch (...) {}
+        try { return "int32:  " + std::to_string(winrt::unbox_value<int32_t>(val)); }  catch (...) {}
+        try { return "bool:   " + std::string(winrt::unbox_value<bool>(val) ? "true" : "false"); } catch (...) {}
+        try { return "str:    " + winrt::to_string(winrt::unbox_value<winrt::hstring>(val)); } catch (...) {}
+        try { return "(unknown type: " + winrt::to_string(winrt::get_class_name(val)) + ")"; } catch (...) {}
+        return "(unreadable)";
+    };
+
+    for (const auto& deviceInfo : deviceInfos) {
+        printf("\n[Classic] %ls\n", deviceInfo.Name().c_str());
+        auto props = deviceInfo.Properties();
+        for (const auto& key : kKeys) {
+            std::string val = "(missing)";
+            if (props.HasKey(key)) {
+                auto v = props.Lookup(key);
+                val = describeValue(v);
+            }
+            printf("  %-50ls = %s\n", key.c_str(), val.c_str());
+        }
+    }
+    printf("\n");
+}
+
 } // namespace BatteryTray
