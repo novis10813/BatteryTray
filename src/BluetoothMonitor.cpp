@@ -50,6 +50,8 @@ void BluetoothMonitor::StartScan(HWND notifyHwnd)
 
 void BluetoothMonitor::StartWatcher(HWND notifyHwnd)
 {
+    if (m_bleWatcher) return;   // already started
+
     using namespace winrt::Windows::Devices::Bluetooth;
     using namespace winrt::Windows::Devices::Enumeration;
 
