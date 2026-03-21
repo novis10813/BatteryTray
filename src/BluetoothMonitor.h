@@ -24,10 +24,23 @@ public:
     // Safe to call from any thread.
     std::vector<BluetoothDevice> GetDevices() const;
 
+    // Watcher lifecycle — call StartWatcher once after construction,
+    // StopWatcher before destruction (or in WM_DESTROY).
+    void StartWatcher(HWND notifyHwnd);
+    void StopWatcher();
+
 private:
     mutable std::mutex           m_mutex;
     std::vector<BluetoothDevice> m_devices;
     std::atomic<bool>            m_scanning{ false };
+
+    // DeviceWatcher members — both nullptr until StartWatcher() is called.
+    winrt::Windows::Devices::Enumeration::DeviceWatcher m_bleWatcher{ nullptr };
+    winrt::Windows::Devices::Enumeration::DeviceWatcher m_classicWatcher{ nullptr };
+    winrt::event_token m_bleAddedToken{};
+    winrt::event_token m_bleRemovedToken{};
+    winrt::event_token m_classicAddedToken{};
+    winrt::event_token m_classicRemovedToken{};
 
     // Internal helpers — called from background thread only.
     // Both append into the provided `out` vector.

@@ -99,6 +99,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
         KillTimer(hwnd, kTimerId);
+        g_btMonitor->StopWatcher();
         g_trayIcon.reset();
         PostQuitMessage(0);
         return 0;
@@ -184,6 +185,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     // Trigger first scan after message loop starts (avoids blocking the STA
     // before the message pump is running, which WinRT async operations need)
     PostMessageW(hwnd, WM_TIMER, kTimerId, 0);
+
+    // Start DeviceWatcher — triggers immediate scan on connect/disconnect.
+    g_btMonitor->StartWatcher(hwnd);
 
     // Start periodic timer
     SetTimer(hwnd, kTimerId,

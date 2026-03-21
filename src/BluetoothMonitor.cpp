@@ -48,6 +48,80 @@ void BluetoothMonitor::StartScan(HWND notifyHwnd)
     }).detach();
 }
 
+void BluetoothMonitor::StartWatcher(HWND notifyHwnd)
+{
+    if (m_bleWatcher) return;   // already started
+
+    using namespace winrt::Windows::Devices::Bluetooth;
+    using namespace winrt::Windows::Devices::Enumeration;
+
+    // ── BLE watcher ──────────────────────────────────────────────
+    {
+        auto selector = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
+            BluetoothConnectionStatus::Connected);
+        m_bleWatcher = DeviceInformation::CreateWatcher(selector);
+
+        m_bleAddedToken = m_bleWatcher.Added(
+            [this, notifyHwnd](DeviceWatcher const&, DeviceInformation const&) {
+                StartScan(notifyHwnd);
+            });
+        m_bleRemovedToken = m_bleWatcher.Removed(
+            [this, notifyHwnd](DeviceWatcher const&, DeviceInformationUpdate const&) {
+                StartScan(notifyHwnd);
+            });
+
+        m_bleWatcher.Start();
+    }
+
+    // ── Classic watcher ──────────────────────────────────────────
+    {
+        using WinrtBTDevice = winrt::Windows::Devices::Bluetooth::BluetoothDevice;
+        auto selector = WinrtBTDevice::GetDeviceSelectorFromConnectionStatus(
+            BluetoothConnectionStatus::Connected);
+        m_classicWatcher = DeviceInformation::CreateWatcher(selector);
+
+        m_classicAddedToken = m_classicWatcher.Added(
+            [this, notifyHwnd](DeviceWatcher const&, DeviceInformation const&) {
+                StartScan(notifyHwnd);
+            });
+        m_classicRemovedToken = m_classicWatcher.Removed(
+            [this, notifyHwnd](DeviceWatcher const&, DeviceInformationUpdate const&) {
+                StartScan(notifyHwnd);
+            });
+
+        m_classicWatcher.Start();
+    }
+}
+
+void BluetoothMonitor::StopWatcher()
+{
+    using namespace winrt::Windows::Devices::Enumeration;
+
+    if (m_bleWatcher)
+    {
+        m_bleWatcher.Added(m_bleAddedToken);
+        m_bleWatcher.Removed(m_bleRemovedToken);
+        if (m_bleWatcher.Status() == DeviceWatcherStatus::Started ||
+            m_bleWatcher.Status() == DeviceWatcherStatus::EnumerationCompleted)
+        {
+            m_bleWatcher.Stop();
+        }
+        m_bleWatcher = nullptr;
+    }
+
+    if (m_classicWatcher)
+    {
+        m_classicWatcher.Added(m_classicAddedToken);
+        m_classicWatcher.Removed(m_classicRemovedToken);
+        if (m_classicWatcher.Status() == DeviceWatcherStatus::Started ||
+            m_classicWatcher.Status() == DeviceWatcherStatus::EnumerationCompleted)
+        {
+            m_classicWatcher.Stop();
+        }
+        m_classicWatcher = nullptr;
+    }
+}
+
 std::vector<BluetoothDevice> BluetoothMonitor::GetDevices() const
 {
     std::lock_guard lock(m_mutex);
