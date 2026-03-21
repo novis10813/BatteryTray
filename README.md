@@ -63,6 +63,7 @@ sequenceDiagram
     participant OS as WinRT / CM APIs
 
     W-->>BT: Added / Removed (device connect/disconnect)
+    BT->>BT: StartScan(hwnd) [from watcher callback, thread-safe]
     T->>M: WM_TIMER fires (periodic battery poll)
     M->>BT: StartScan(hwnd) [from OnTimer]
     BT->>BT: m_scanning.exchange(true)<br/>(skip if already running)
